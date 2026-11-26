@@ -13,9 +13,13 @@ import airline.exception.InvalidRequestException;
 import airline.service.FlightSearchService;
 import airline.service.SearchCriteria;
 import airline.service.SearchResult;
+import airline.ui.page.search.CalendarMonth;
+import airline.ui.page.search.DestinationSearch;
+import airline.ui.page.search.FareEstimate;
 
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.time.YearMonth;
 import java.util.List;
 
 import static airline.TestSupport.check;
@@ -51,6 +55,27 @@ public final class SearchTest {
             TestWorld world = new TestWorld();
             equal(world.today(), world.services.search().getFirstSearchableDate(), "첫날");
             equal(world.today().plusDays(29), world.services.search().getLastSearchableDate(), "마지막 날");
+        });
+
+        test("달력은 일요일부터 배치하고 윤년 2월 29일까지 표시한다", () -> {
+            List<LocalDate> cells = CalendarMonth.cells(YearMonth.of(2024, 2));
+            equal(35, cells.size(), "달력은 일주일 단위로 채운다");
+            equal(null, cells.get(3), "2월 1일 전은 빈 칸");
+            equal(LocalDate.of(2024, 2, 1), cells.get(4), "2월 1일은 목요일");
+            equal(LocalDate.of(2024, 2, 29), cells.get(32), "윤년 마지막 날");
+            equal(null, cells.get(33), "마지막 날 뒤는 빈 칸");
+        });
+
+        test("왕복 날짜 범위: 월 경계와 시작일·종료일을 포함한다", () -> {
+            LocalDate start = LocalDate.of(2026, 11, 29);
+            LocalDate end = LocalDate.of(2026, 12, 2);
+            check(CalendarMonth.within(start, start, end), "가는 날 포함");
+            check(CalendarMonth.within(start.plusDays(2), start, end), "다음 달 중간 날짜 포함");
+            check(CalendarMonth.within(end, start, end), "오는 날 포함");
+            check(CalendarMonth.within(start, start, start), "같은 날 왕복 포함");
+            check(!CalendarMonth.within(start.minusDays(1), start, end), "범위 앞 제외");
+            check(!CalendarMonth.within(end.plusDays(1), start, end), "범위 뒤 제외");
+            check(!CalendarMonth.within(start, start, null), "오는 날을 고르기 전에는 표시할 범위 없음");
         });
 
         test("모든 노선·방향에 날마다 항공권이 2~3개", () -> {
@@ -90,6 +115,46 @@ public final class SearchTest {
         });
 
         section("A: 편도·왕복 검색 결과");
+
+        test("모든 목적지 편도: 여러 노선의 항공권을 예상 합계가 낮은 순으로 비교한다", () -> {
+            TestWorld world = new TestWorld();
+            FlightSearchService search = world.services.search();
+            LocalDate date = world.today().plusDays(2);
+            List<Airport> destinations = search.getDestinations(Airport.ICN);
+            var offers = DestinationSearch.findOffers(search, destinations, destination -> SearchCriteria.oneWay(
+                    Airport.ICN, destination, date, CabinClass.ECONOMY, 1, 0, 0));
+            equal(destinations.size(), (int) offers.stream().map(offer -> offer.outbound().getDestination())
+                    .distinct().count(), "모든 취항 목적지 포함");
+            long lastTotal = 0;
+            for (var offer : offers) {
+                equal(offer.outbound().getDestination(), offer.result().criteria().destination(), "예약 노선");
+                equal(search.getAdultPrice(offer.outbound(), CabinClass.ECONOMY), offer.estimatedTotal(), "성인 1인 요금");
+                check(offer.estimatedTotal() >= lastTotal, "예상 합계가 낮은 순");
+                lastTotal = offer.estimatedTotal();
+            }
+            equal(offers.get(0).estimatedTotal(), DestinationSearch.lowestAdultFare(
+                    search, Airport.ICN, destinations, date, CabinClass.ECONOMY, false).orElseThrow(), "달력 최저가");
+        });
+
+        test("모든 목적지 왕복: 같은 노선에 연결 가능한 오는 편이 있는 결과만 비교한다", () -> {
+            TestWorld world = new TestWorld();
+            FlightSearchService search = world.services.search();
+            LocalDate date = world.today().plusDays(2);
+            List<Airport> destinations = search.getDestinations(Airport.ICN);
+            var offers = DestinationSearch.findOffers(search, destinations, destination -> SearchCriteria.roundTrip(
+                    Airport.ICN, destination, date, date, CabinClass.ECONOMY, 2, 1, 0));
+            check(!offers.isEmpty(), "같은 날 가능한 왕복 있음");
+            check(offers.stream().noneMatch(offer -> offer.outbound().getDestination() == Airport.BKK),
+                    "같은 날 인천–방콕 왕복은 연결 불가");
+            for (var offer : offers) {
+                SearchResult result = offer.result();
+                long lowest = result.inbound().stream()
+                        .filter(inbound -> Itinerary.canPair(offer.outbound(), inbound))
+                        .mapToLong(inbound -> FareEstimate.itineraryTotal(offer.outbound(), inbound, result.criteria()))
+                        .min().orElseThrow();
+                equal(lowest, offer.estimatedTotal(), "해당 가는 편의 왕복 예상 최저");
+            }
+        });
 
         test("편도: 가는 편만, 출발 시각 순", () -> {
             TestWorld world = new TestWorld();
