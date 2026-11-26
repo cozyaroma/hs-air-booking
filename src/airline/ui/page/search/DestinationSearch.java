@@ -40,12 +40,12 @@ public final class DestinationSearch {
             SearchResult result = search.search(criteria);
             for (Flight outbound : result.outbound()) {
                 if (!criteria.isRoundTrip()) {
-                    offers.add(new Offer(result, outbound, FareEstimate.legTotal(outbound, criteria)));
+                    offers.add(new Offer(result, outbound, search.estimateTotal(outbound, null, criteria)));
                     continue;
                 }
                 // 왕복에서는 이 항공권과 연결할 수 있는 같은 목적지의 오는 편만 비교한다.
                 OptionalLong lowest = result.inboundOptionsFor(outbound).stream()
-                        .mapToLong(inbound -> FareEstimate.itineraryTotal(outbound, inbound, criteria))
+                        .mapToLong(inbound -> search.estimateTotal(outbound, inbound, criteria))
                         .min();
                 lowest.ifPresent(total -> offers.add(new Offer(result, outbound, total)));
             }

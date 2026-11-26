@@ -151,6 +151,7 @@ public class MainFrame extends JFrame implements AppContext {
         addClockItem(menu, "1시간 뒤로 이동", Duration.ofHours(1));
         addClockItem(menu, "6시간 뒤로 이동", Duration.ofHours(6));
         addClockItem(menu, "1일 뒤로 이동", Duration.ofDays(1));
+        addClockItem(menu, "3일 뒤로 이동", Duration.ofDays(3));
         addClockItem(menu, "7일 뒤로 이동", Duration.ofDays(7));
         menu.addSeparator();
         JMenuItem reset = new JMenuItem("실제 시각으로 되돌리기");

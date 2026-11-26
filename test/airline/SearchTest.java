@@ -1,26 +1,32 @@
 package airline;
 
 import airline.domain.booking.Itinerary;
+import airline.domain.booking.SegmentType;
 import airline.domain.flight.Airport;
 import airline.domain.flight.Flight;
 import airline.domain.flight.TimeBand;
 import airline.domain.passenger.AgeCalculator;
 import airline.domain.passenger.AgeCalculator.AgeResult;
+import airline.domain.passenger.AdultPassenger;
+import airline.domain.passenger.Gender;
 import airline.domain.passenger.PassengerType;
 import airline.domain.seat.CabinClass;
 import airline.exception.InvalidPassengerException;
 import airline.exception.InvalidRequestException;
+import airline.payment.SimplePayment;
+import airline.service.BookingRequest;
 import airline.service.FlightSearchService;
 import airline.service.SearchCriteria;
 import airline.service.SearchResult;
 import airline.ui.page.search.CalendarMonth;
 import airline.ui.page.search.DestinationSearch;
-import airline.ui.page.search.FareEstimate;
 
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.YearMonth;
 import java.util.List;
+import java.util.Map;
 
 import static airline.TestSupport.check;
 import static airline.TestSupport.equal;
@@ -43,12 +49,21 @@ public final class SearchTest {
 
         test("출발지를 고르면 그 출발지의 도착지만 나온다", () -> {
             FlightSearchService search = new TestWorld().services.search();
-            equal(List.of(Airport.GMP, Airport.ICN, Airport.CJU, Airport.PUS, Airport.NRT, Airport.BKK),
+            equal(List.of(Airport.values()),
                     search.getOrigins(), "출발지 목록");
-            equal(List.of(Airport.CJU, Airport.PUS), search.getDestinations(Airport.GMP), "김포 출발");
-            equal(List.of(Airport.NRT, Airport.BKK), search.getDestinations(Airport.ICN), "인천 출발");
+            List<Airport> domestic = List.of(Airport.CJU, Airport.PUS, Airport.KWJ, Airport.RSU, Airport.USN);
+            equal(domestic, search.getDestinations(Airport.GMP), "김포는 국내선 5곳");
+            equal(domestic, search.getDestinations(Airport.ICN).stream().filter(Airport::isInKorea).toList(),
+                    "인천도 국내선 5곳");
+            List<Airport> international = List.of(Airport.NRT, Airport.BKK, Airport.CDG, Airport.JFK,
+                    Airport.LHR, Airport.FCO, Airport.TPE, Airport.MNL, Airport.PVG);
+            equal(international, search.getDestinations(Airport.ICN).stream()
+                    .filter(airport -> !airport.isInKorea()).toList(), "인천 국제선");
             equal(List.of(Airport.ICN), search.getDestinations(Airport.NRT), "도쿄 출발");
-            equal(List.of(Airport.GMP, Airport.PUS), search.getDestinations(Airport.CJU), "제주 출발");
+            equal(List.of(Airport.GMP, Airport.ICN, Airport.PUS), search.getDestinations(Airport.CJU), "제주 출발");
+            for (Airport destination : international) {
+                check(search.isServed(destination, Airport.ICN), destination + " → 인천 귀국편");
+            }
         });
 
         test("달력 범위: 오늘부터 30일", () -> {
@@ -150,10 +165,45 @@ public final class SearchTest {
                 SearchResult result = offer.result();
                 long lowest = result.inbound().stream()
                         .filter(inbound -> Itinerary.canPair(offer.outbound(), inbound))
-                        .mapToLong(inbound -> FareEstimate.itineraryTotal(offer.outbound(), inbound, result.criteria()))
+                        .mapToLong(inbound -> search.estimateTotal(offer.outbound(), inbound, result.criteria()))
                         .min().orElseThrow();
                 equal(lowest, offer.estimatedTotal(), "해당 가는 편의 왕복 예상 최저");
             }
+        });
+
+        test("12월 5일 항공권: 시각 이동 경계마다 검색·달력·결제 운임이 갱신된다", () -> {
+            TestWorld world = new TestWorld();
+            FlightSearchService search = world.services.search();
+            LocalDate date = LocalDate.of(2026, 12, 5);
+            SearchCriteria criteria = SearchCriteria.oneWay(Airport.ICN, Airport.PVG, date, CabinClass.ECONOMY, 1, 0, 0);
+            List<Flight> flights = search.search(criteria).outbound();
+            Flight flight = flights.get(0);
+            var bookingService = world.services.booking();
+            var passenger = new AdultPassenger("KIM", "MIN", Gender.MALE, LocalDate.of(1990, 1, 1), "M12345678");
+            var seats = bookingService.autoAssignSeats(flight, criteria.cabin(), List.of(passenger), Map.of());
+            var request = new BookingRequest(Itinerary.oneWay(flight, criteria.cabin()), List.of(passenger),
+                    Map.of(SegmentType.OUTBOUND, seats), Map.of());
+            long base = search.getAdultPrice(flight, criteria.cabin());
+            long[] remainingMinutes = {10_081, 10_080, 4_321, 4_320, 1_441, 1_440};
+            long[] surcharges = {0, 20_000, 20_000, 50_000, 50_000, 100_000};
+            for (int i = 0; i < remainingMinutes.length; i++) {
+                var target = flight.getDepartureTime().minusMinutes(remainingMinutes[i]);
+                world.clock.advance(Duration.between(world.clock.now(), target));
+                long price = base + surcharges[i];
+                String label = "출발 " + remainingMinutes[i] + "분 전";
+                equal(price, search.getAdultPrice(flight, criteria.cabin()), label + " 카드");
+                long lowest = flights.stream().mapToLong(option -> search.getAdultPrice(option, criteria.cabin()))
+                        .min().orElseThrow();
+                equal(lowest, search.findLowestAdultPrice(Airport.ICN, Airport.PVG, date, criteria.cabin())
+                        .orElseThrow(), label + " 달력 최저가");
+                equal(price, search.estimateTotal(flight, null, criteria), label + " 예상 합계");
+                equal(price, bookingService.quoteTotal(request).total(), label + " 결제 견적");
+            }
+            var booking = bookingService.createBooking(world.demoUser(), request, new SimplePayment("카카오페이"));
+            equal(base + 100_000, booking.getTotalPaid(), "결제에 할증 반영");
+            world.clock.reset();
+            equal(base, search.getAdultPrice(flight, criteria.cabin()), "시각 초기화 시 기준 운임");
+            equal(base + 100_000, booking.getTotalPaid(), "이미 확정된 결제는 유지");
         });
 
         test("편도: 가는 편만, 출발 시각 순", () -> {

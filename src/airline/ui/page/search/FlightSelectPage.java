@@ -27,6 +27,7 @@ import java.awt.Component;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.GridLayout;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -178,9 +179,12 @@ public class FlightSelectPage extends BasePanel {
     private List<Flight> filterAndSort(List<Flight> source, JComboBox<Object> band,
                                         JComboBox<String> sort, SearchCriteria criteria) {
         Object chosenBand = band.getSelectedItem();
+        LocalDateTime now = app.getClock().now();
         List<Flight> flights = new ArrayList<>();
         for (Flight flight : source) {
-            if (!(chosenBand instanceof TimeBand) || chosenBand == flight.getTimeBand()) flights.add(flight);
+            if (flight.isBookable(now) && (!(chosenBand instanceof TimeBand) || chosenBand == flight.getTimeBand())) {
+                flights.add(flight);
+            }
         }
         int direction = sort.getSelectedIndex();
         Comparator<Flight> priceComparator = Comparator.comparingLong(
@@ -222,12 +226,11 @@ public class FlightSelectPage extends BasePanel {
             String inbound = back == null ? "선택 대기" : flightSummary(back);
             selectionLabel.setText("가는 편 " + flightSummary(go) + "   |   오는 편 " + inbound);
         }
-        long goTotal = FareEstimate.legTotal(go, criteria);
+        long total = app.getSearchService().estimateTotal(go, back, criteria);
         if (criteria.isRoundTrip() && back == null) {
-            totalLabel.setText("가는 편 예상 " + Formats.money(goTotal) + " · 오는 편 선택 대기");
+            totalLabel.setText("가는 편 예상 " + Formats.money(total) + " · 오는 편 선택 대기");
         } else {
-            totalLabel.setText("선택한 항공권 예상 합계  "
-                    + Formats.money(FareEstimate.itineraryTotal(go, back, criteria)));
+            totalLabel.setText("선택한 항공권 예상 합계  " + Formats.money(total));
         }
         totalGuide.setText(criteria.describePassengers()
                 + " · 세금 포함 · 좌석/수하물 추가요금 제외 (최종 결제 금액은 이후 확인)");
