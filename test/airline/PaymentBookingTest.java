@@ -7,6 +7,8 @@ import airline.domain.booking.BookingStatus;
 import airline.domain.booking.CancellationQuote;
 import airline.domain.booking.SegmentType;
 import airline.domain.booking.Ticket;
+import airline.domain.flight.Airport;
+import airline.domain.flight.Flight;
 import airline.domain.seat.Seat;
 import airline.domain.user.User;
 import airline.exception.BookingNotFoundException;
@@ -23,11 +25,29 @@ import airline.payment.SimplePayment;
 import airline.service.BookingRequest;
 import airline.service.BookingService;
 import airline.ui.BookingSession;
+import airline.ui.BasePanel;
+import airline.ui.PageRegistry;
 import airline.ui.Screen;
+import airline.ui.page.payment.MyBookingsPage;
+import airline.ui.page.payment.PaymentPage;
 
+import javax.swing.AbstractButton;
+import javax.swing.JComboBox;
+import javax.swing.JLabel;
+import javax.swing.JList;
+import javax.swing.JPasswordField;
+import javax.swing.JTabbedPane;
+import javax.swing.JTextArea;
+import javax.swing.JTextField;
+import javax.swing.SwingUtilities;
+import java.awt.Component;
+import java.awt.Container;
+import java.lang.reflect.InvocationTargetException;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Stream;
 
 import static airline.TestSupport.check;
 import static airline.TestSupport.equal;
@@ -95,6 +115,141 @@ public final class PaymentBookingTest {
         });
 
         section("C: 예약 생성");
+
+        test("화면 통합: 왕복 검색부터 수하물·계좌이체·내 예약까지", () -> {
+            TestWorld world = new TestWorld();
+            User user = world.demoUser();
+            BookingSession session = new BookingSession();
+            var app = new HeadlessAppContext(world.services, user, session);
+            onSwingThread(() -> {
+                BasePanel search = PageRegistry.create(Screen.SEARCH, app);
+                search.refresh();
+                combo(search, "모든 목적지").setSelectedItem(Airport.CJU);
+                button(search, "왕복").doClick(0);
+                button(search, "항공권 검색").doClick(0);
+                check(Screen.FLIGHT_SELECT.check(session).isEmpty(), "검색 결과가 항공권 선택에 전달됨");
+
+                BasePanel flights = PageRegistry.create(Screen.FLIGHT_SELECT, app);
+                flights.refresh();
+                flightList(flights, Airport.GMP).setSelectedIndex(1);
+                flightList(flights, Airport.CJU).setSelectedIndex(0);
+                button(flights, "다음: 승객 정보").doClick(0);
+                check(Screen.PASSENGER.check(session).isEmpty(), "왕복 여정이 승객 입력에 전달됨");
+
+                BasePanel passengers = PageRegistry.create(Screen.PASSENGER, app);
+                passengers.refresh();
+                button(passengers, "시연용 예시 입력").doClick(0);
+                button(passengers, "다음: 좌석 선택").doClick(0);
+                check(Screen.SEAT.check(session).isEmpty(), "검증된 승객이 좌석 선택에 전달됨");
+
+                BasePanel seats = PageRegistry.create(Screen.SEAT, app);
+                seats.refresh();
+                JTabbedPane seatTabs = (JTabbedPane) components(seats)
+                        .filter(JTabbedPane.class::isInstance).findFirst().orElseThrow();
+                Flight outbound = session.getOutbound();
+                Seat available = outbound.getSeats().stream()
+                        .filter(seat -> seat.isAvailable() && seat.getCabin() == session.getCriteria().cabin()
+                                && seat.getExtraFee() == 0).findFirst().orElseThrow();
+                button((Container) seatTabs.getComponentAt(0), available.getCode()).doClick(0);
+                equal(available, session.getSeat(SegmentType.OUTBOUND, session.getSeatedPassengers().get(0)),
+                        "배치도에서 직접 고른 좌석을 저장");
+                button(seats, "모든 구간 자동 배정").doClick(0);
+                check(session.allSeatsAssigned(), "왕복 좌석 모두 배정");
+                passengers.refresh();
+                button(passengers, "다음: 좌석 선택").doClick(0);
+                check(session.allSeatsAssigned(), "승객 정보가 같으면 좌석 유지");
+                button(seats, "다음: 결제").doClick(0);
+                check(Screen.PAYMENT.check(session).isEmpty(), "결제 요청을 만들 수 있음");
+
+                PaymentPage payment = new PaymentPage(app) {
+                    @Override
+                    protected boolean confirm(String title, String message) {
+                        check(message.contains("*******8901"), "확인 창에 가려진 계좌번호");
+                        check(!message.contains("12345678901"), "계좌번호 원문 미표시");
+                        return true;
+                    }
+                };
+                payment.refresh();
+                long before = world.services.booking().quoteTotal(session.toRequest()).total();
+                var luggage = components(payment).filter(c -> c instanceof JComboBox<?>)
+                        .map(c -> (JComboBox<?>) c)
+                        .filter(c -> {
+                            String name = c.getAccessibleContext().getAccessibleName();
+                            return name != null && name.contains("가는 편") && name.contains("추가 수하물");
+                        })
+                        .findFirst().orElseThrow();
+                luggage.setSelectedItem(1);
+                long after = world.services.booking().quoteTotal(session.toRequest()).total();
+                check(after > before, "추가 수하물이 결제금액에 반영됨");
+                var methods = combo(payment, "간편결제");
+                methods.setSelectedItem(comboItem(methods, "계좌이체"));
+                textField(payment, "계좌번호").setText("12345678901");
+                textField(payment, "예금주").setText("시연 승객");
+                button(payment, "결제하기").doClick(0);
+                Booking booking = session.getLastBooking();
+                check(booking != null && Screen.CONFIRMATION.check(session).isEmpty(), "예약 완료 세션");
+                equal(after, booking.getTotalPaid(), "견적 금액으로 결제");
+
+                BasePanel confirmation = PageRegistry.create(Screen.CONFIRMATION, app);
+                confirmation.refresh();
+                button(confirmation, "내 예약 보기").doClick(0);
+                MyBookingsPage myBookings = new MyBookingsPage(app) {
+                    @Override
+                    protected void showInfo(String title, String message) { }
+                };
+                myBookings.refresh();
+                @SuppressWarnings("unchecked")
+                JList<Booking> bookings = (JList<Booking>) components(myBookings)
+                        .filter(JList.class::isInstance).findFirst().orElseThrow();
+                bookings.setSelectedValue(booking, true);
+                check(components(myBookings).filter(JTextArea.class::isInstance).map(JTextArea.class::cast)
+                        .anyMatch(detail -> detail.getText().contains(booking.getBookingCode())), "내 예약에서 번호 확인");
+                check(!button(myBookings, "가는 편 체크인").isEnabled(), "시작 전 체크인 불가");
+                world.clock.advance(Duration.between(world.clock.now(),
+                        booking.getItinerary().getOutbound().getCheckInOpenTime()));
+                myBookings.refresh();
+                button(myBookings, "가는 편 체크인").doClick(0);
+                check(booking.getSegment(SegmentType.OUTBOUND).isCheckedIn(), "가는 편 체크인");
+                check(!booking.getSegment(SegmentType.INBOUND).isCheckedIn(), "오는 편은 그대로");
+                check(app.navigations.containsAll(List.of(Screen.FLIGHT_SELECT, Screen.PASSENGER, Screen.SEAT,
+                        Screen.PAYMENT, Screen.CONFIRMATION, Screen.MY_BOOKINGS)), "각 화면 이동 요청");
+                button(confirmation, "새 예매").doClick(0);
+                check(!session.hasSearch() && session.getLastBooking() == null, "새 예매 시 세션 초기화");
+            });
+        });
+
+        test("결제 화면에서 신용카드를 선택해 국제선 왕복을 예약하고 번호를 가린다", () -> {
+            TestWorld world = new TestWorld();
+            User user = world.demoUser();
+            BookingSession session = world.sessionFor(Fixture.INTL_ROUNDTRIP, Screen.PAYMENT);
+            var app = new HeadlessAppContext(world.services, user, session);
+            onSwingThread(() -> {
+                PaymentPage payment = new PaymentPage(app) {
+                    @Override
+                    protected boolean confirm(String title, String message) {
+                        check(message.contains("**** **** **** 1111") && !message.contains(TEST_CARD),
+                                "모의 결제 확인에서 카드번호 마스킹");
+                        return true;
+                    }
+                };
+                payment.refresh();
+                JComboBox<?> methods = combo(payment, "간편결제");
+                methods.setSelectedItem(comboItem(methods, "신용카드"));
+                textField(payment, "카드번호").setText(TEST_CARD);
+                textField(payment, "유효기간 (MM/YY)").setText("12/30");
+                JTextField cvc = textField(payment, "CVC");
+                JTextField password = textField(payment, "카드 비밀번호 앞 2자리");
+                check(cvc instanceof JPasswordField && password instanceof JPasswordField, "민감 입력란을 가림");
+                cvc.setText("123");
+                password.setText("12");
+                textField(payment, "생년월일 6자리 (YYMMDD)").setText("950315");
+                button(payment, "결제하기").doClick(0);
+                Booking booking = session.getLastBooking();
+                check(booking != null && booking.getPaymentMethod() instanceof CreditCardPayment, "카드 결제 확정");
+                equal("**** **** **** 1111", booking.getPayment().maskedInfo(), "예약에 가려진 카드번호 보관");
+                equal("", textField(payment, "카드번호").getText(), "결제 성공 후 입력값 삭제");
+            });
+        });
 
         test("왕복 예약: 구간 2개 × 승객 3명 = e-티켓 6장, 결제 금액 = 견적 총액", () -> {
             TestWorld world = new TestWorld();
@@ -201,6 +356,50 @@ public final class PaymentBookingTest {
             equal("가는 편 체크인 완료", booking.getStatusText(), "상태 문구");
             expectThrows(CancellationNotAllowedException.class, () -> service.cancel(user, booking));
         });
+    }
+
+    private static Stream<Component> components(Component component) {
+        return Stream.concat(Stream.of(component), component instanceof Container container
+                ? Arrays.stream(container.getComponents()).flatMap(PaymentBookingTest::components) : Stream.empty());
+    }
+
+    private static void onSwingThread(Runnable task) throws InterruptedException {
+        try {
+            SwingUtilities.invokeAndWait(task);
+        } catch (InvocationTargetException e) {
+            throw new AssertionError(e.getCause());
+        }
+    }
+
+    private static AbstractButton button(Container page, String text) {
+        return components(page).filter(AbstractButton.class::isInstance).map(AbstractButton.class::cast)
+                .filter(button -> text.equals(button.getText())).findFirst().orElseThrow();
+    }
+
+    private static JComboBox<?> combo(Container page, String item) {
+        return components(page).filter(JComboBox.class::isInstance).map(combo -> (JComboBox<?>) combo)
+                .filter(combo -> comboItem(combo, item) != null).findFirst().orElseThrow();
+    }
+
+    private static Object comboItem(JComboBox<?> combo, String item) {
+        for (int index = 0; index < combo.getItemCount(); index++) {
+            Object value = combo.getItemAt(index);
+            if (item.equals(String.valueOf(value))) return value;
+        }
+        return null;
+    }
+
+    private static JList<?> flightList(Container page, Airport origin) {
+        return components(page).filter(JList.class::isInstance).map(list -> (JList<?>) list)
+                .filter(list -> list.getModel().getSize() > 0
+                        && list.getModel().getElementAt(0) instanceof Flight flight && flight.getOrigin() == origin)
+                .findFirst().orElseThrow();
+    }
+
+    private static JTextField textField(Container page, String label) {
+        return components(page).filter(JLabel.class::isInstance).map(JLabel.class::cast)
+                .filter(component -> label.equals(component.getText())).map(JLabel::getLabelFor)
+                .filter(JTextField.class::isInstance).map(JTextField.class::cast).findFirst().orElseThrow();
     }
 
     private static CreditCardPayment card(String number, String expiry, String cvc, int months)

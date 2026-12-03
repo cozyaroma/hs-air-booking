@@ -36,6 +36,7 @@ import java.awt.FlowLayout;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -142,12 +143,30 @@ public class PassengerPage extends BasePanel {
                 }
             }
 
-            session().setPassengers(passengers);
+            // 이전 단계에서 입력을 확인만 한 경우 기존 좌석·수하물 배정을 유지한다.
+            if (!samePassengers(session().getPassengers(), passengers)) {
+                session().setPassengers(passengers);
+            }
             app.navigate(Screen.SEAT);
         } catch (AirlineException e) {
             highlightInvalidFields();
             showError(e);
         }
+    }
+
+    private static boolean samePassengers(List<Passenger> saved, List<Passenger> entered) {
+        if (saved.size() != entered.size()) return false;
+        for (int i = 0; i < saved.size(); i++) {
+            Passenger before = saved.get(i);
+            Passenger after = entered.get(i);
+            if (before.getType() != after.getType() || before.getGender() != after.getGender()
+                    || !before.getFullName().equals(after.getFullName())
+                    || !before.getBirthDate().equals(after.getBirthDate())
+                    || !Objects.equals(before.getPassportNumber(), after.getPassportNumber())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void highlightInvalidFields() {

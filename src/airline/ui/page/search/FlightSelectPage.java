@@ -53,6 +53,7 @@ public class FlightSelectPage extends BasePanel {
     private final JLabel selectionLabel = UiTheme.muted("");
     private final JPanel lists = new JPanel(new GridLayout(1, 0, 14, 0));
     private final JPanel inboundPanel;
+    private SearchResult shownResult;
     private boolean refreshing;
 
     public FlightSelectPage(AppContext app) {
@@ -72,7 +73,6 @@ public class FlightSelectPage extends BasePanel {
         outboundList.addListSelectionListener(e -> {
             if (!e.getValueIsAdjusting() && !refreshing) {
                 refreshInbound();
-                updateTotal();
             }
         });
         inboundList.addListSelectionListener(e -> {
@@ -123,6 +123,11 @@ public class FlightSelectPage extends BasePanel {
         lists.repaint();
 
         refreshing = true;
+        if (result != shownResult) {
+            outboundList.clearSelection();
+            inboundList.clearSelection();
+            shownResult = result;
+        }
         // onShow에서는 사용자가 조정한 필터를 초기화한다.
         outboundBand.setSelectedIndex(0);
         inboundBand.setSelectedIndex(0);
@@ -132,29 +137,32 @@ public class FlightSelectPage extends BasePanel {
         refreshOutbound();
 
         Flight savedOutbound = session().getOutbound();
-        if (savedOutbound != null && modelContains(outboundModel, savedOutbound)) {
+        if (savedOutbound != null && outboundModel.contains(savedOutbound)) {
             outboundList.setSelectedValue(savedOutbound, true);
         }
-        refreshInbound();
         Flight savedInbound = session().getInbound();
-        if (savedInbound != null && modelContains(inboundModel, savedInbound)) {
+        if (savedInbound != null && inboundModel.contains(savedInbound)) {
             inboundList.setSelectedValue(savedInbound, true);
         }
-        updateTotal();
     }
 
     private void refreshOutbound() {
         if (refreshing || session().getSearchResult() == null) return;
         Flight oldSelected = outboundList.getSelectedValue();
         SearchResult result = session().getSearchResult();
-        List<Flight> flights = filterAndSort(result.outbound(), outboundBand, outboundSort,
-                result.criteria());
+        LocalDateTime now = app.getClock().now();
+        List<Flight> candidates = result.outbound();
+        if (result.criteria().isRoundTrip()) {
+            candidates = candidates.stream()
+                    .filter(flight -> result.inboundOptionsFor(flight).stream().anyMatch(inbound -> inbound.isBookable(now)))
+                    .toList();
+        }
+        List<Flight> flights = filterAndSort(candidates, outboundBand, outboundSort, result.criteria());
         fill(outboundModel, flights);
         if (oldSelected != null && flights.contains(oldSelected)) outboundList.setSelectedValue(oldSelected, true);
         outboundCount.setText(flights.isEmpty() ? "선택한 시간대에 항공권이 없습니다."
                 : "가는 편 " + flights.size() + "개");
         refreshInbound();
-        updateTotal();
     }
 
     /** 선택한 가는 편과 연결 가능한 오는 편만 화면에 표시한다. */
@@ -163,6 +171,7 @@ public class FlightSelectPage extends BasePanel {
         SearchResult result = session().getSearchResult();
         if (!result.criteria().isRoundTrip()) {
             fill(inboundModel, List.of());
+            updateTotal();
             return;
         }
         Flight selected = outboundList.getSelectedValue();
@@ -203,10 +212,6 @@ public class FlightSelectPage extends BasePanel {
         } finally {
             refreshing = false;
         }
-    }
-
-    private static boolean modelContains(DefaultListModel<Flight> model, Flight flight) {
-        return model.contains(flight);
     }
 
     private void updateTotal() {

@@ -272,7 +272,8 @@ public class SearchPage extends BasePanel {
             }
 
             SearchResult result = service.search(criteriaFor.apply(destination));
-            if (!result.hasOptions()) {
+            if (!result.hasOptions() || result.criteria().isRoundTrip()
+                    && result.outbound().stream().noneMatch(flight -> !result.inboundOptionsFor(flight).isEmpty())) {
                 showNoResults();
                 return;
             }

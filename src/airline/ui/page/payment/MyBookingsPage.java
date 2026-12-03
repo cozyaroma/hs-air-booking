@@ -1,6 +1,8 @@
 package airline.ui.page.payment;
 
 import airline.domain.booking.Booking;
+import airline.domain.booking.BookingSegment;
+import airline.domain.booking.BookingStatus;
 import airline.domain.booking.CancellationQuote;
 import airline.domain.booking.SegmentType;
 import airline.exception.AirlineException;
@@ -16,7 +18,6 @@ import javax.swing.DefaultListModel;
 import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.JList;
-import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
@@ -26,7 +27,10 @@ import java.awt.BorderLayout;
 import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.Font;
+import java.time.LocalDateTime;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * [C 담당] 내 예약 (예약 조회·취소·체크인) 페이지. 헤더의 [내 예약] 탭으로 언제든 연다.
@@ -46,9 +50,8 @@ import java.util.List;
  * 헤더의 [시각 이동]으로 시간을 앞당겨 체크인·취소 수수료 변화를 시연할 수 있다 (페이지가 자동으로 다시 그려짐)
  *
  * ── 지금 상태 (뼈대) ─────────────────────────────────────────
- *  [완료] 내 예약 목록, 선택한 예약 내용, 취소(견적 확인 후), 구간 선택 체크인
+ *  [완료] 내 예약 목록, 선택한 예약 내용, 취소(견적 확인 후), 구간별 체크인
  *  TODO(C) 목록을 카드 형태로 (상태별 색: 예약 확정/체크인/취소됨, 지난 여정 구분)
- *  TODO(C) 구간별 체크인 버튼 (체크인 가능 시간에만 활성화, 남은 시간 안내)
  *  TODO(C) 취소 견적 표 (구간별 남은 시간·수수료율·수수료, 환불 금액·환불 방법)
  *  TODO(C) 예약번호 검색, 탑승권(체크인 완료 후) 보기
  */
@@ -58,7 +61,7 @@ public class MyBookingsPage extends BasePanel {
     private final JList<Booking> bookingList = new JList<>(listModel);
     private final JTextArea detail = new JTextArea();
     private final JButton cancelButton = UiTheme.dangerButton("예약 취소");
-    private final JButton checkInButton = UiTheme.primaryButton("체크인");
+    private final Map<SegmentType, JButton> checkInButtons = new EnumMap<>(SegmentType.class);
 
     public MyBookingsPage(AppContext app) {
         super(app, Screen.MY_BOOKINGS);
@@ -80,9 +83,13 @@ public class MyBookingsPage extends BasePanel {
         setContent(content);
 
         cancelButton.addActionListener(e -> cancelSelected());
-        checkInButton.addActionListener(e -> checkInSelected());
         addFooterButton(cancelButton);
-        addFooterButton(checkInButton);
+        for (SegmentType segment : SegmentType.values()) {
+            JButton button = UiTheme.primaryButton(segment.getDisplayName() + " 체크인");
+            button.addActionListener(e -> checkInSelected(segment));
+            checkInButtons.put(segment, button);
+            addFooterButton(button);
+        }
     }
 
     @Override
@@ -102,10 +109,24 @@ public class MyBookingsPage extends BasePanel {
 
     private void showDetail() {
         Booking booking = bookingList.getSelectedValue();
-        detail.setText(booking == null ? "예약을 선택하세요." : ConfirmationPage.describe(booking));
+        boolean active = booking != null && booking.getStatus() != BookingStatus.CANCELLED;
+        StringBuilder text = new StringBuilder(booking == null ? "예약을 선택하세요." : ConfirmationPage.describe(booking));
+        LocalDateTime now = app.getClock().now();
+        checkInButtons.values().forEach(button -> button.setVisible(false));
+        if (active) {
+            text.append("\n\n체크인 가능 시간\n");
+            for (BookingSegment segment : booking.getSegments()) {
+                JButton button = checkInButtons.get(segment.getType());
+                button.setVisible(true);
+                button.setEnabled(segment.isCheckInOpen(now));
+                text.append(segment.getType().getDisplayName()).append(" · ")
+                        .append(Formats.dateTime(segment.getFlight().getCheckInOpenTime())).append("부터 ")
+                        .append(Formats.dateTime(segment.getFlight().getBookingDeadline())).append(" 전까지\n");
+            }
+        }
+        detail.setText(text.toString());
         detail.setCaretPosition(0);
-        cancelButton.setEnabled(booking != null);
-        checkInButton.setEnabled(booking != null);
+        cancelButton.setEnabled(active);
     }
 
     private void cancelSelected() {
@@ -119,6 +140,7 @@ public class MyBookingsPage extends BasePanel {
                         Formats.money(fee.fee())));
             }
             message.append("\n환불 예정 금액: ").append(Formats.money(quote.refundAmount()));
+            message.append("\n환불 방법: ").append(booking.getPaymentMethod().getRefundGuide());
             if (!confirm("예약 취소", message.toString())) {
                 return;
             }
@@ -129,18 +151,8 @@ public class MyBookingsPage extends BasePanel {
         }
     }
 
-    private void checkInSelected() {
+    private void checkInSelected(SegmentType segment) {
         Booking booking = bookingList.getSelectedValue();
-        List<SegmentType> segments = booking.getItinerary().getSegments();
-        SegmentType segment = segments.get(0);
-        if (segments.size() > 1) {
-            Object answer = JOptionPane.showInputDialog(this, "체크인할 구간을 선택하세요.", "체크인",
-                    JOptionPane.QUESTION_MESSAGE, null, segments.toArray(), segments.get(0));
-            if (answer == null) {
-                return;
-            }
-            segment = (SegmentType) answer;
-        }
         try {
             app.getBookingService().checkIn(app.getCurrentUser(), booking, segment);
             showInfo("체크인 완료", segment.getDisplayName() + " 체크인을 완료했습니다.");

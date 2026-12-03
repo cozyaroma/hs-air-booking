@@ -193,7 +193,6 @@ public class SeatPage extends BasePanel {
                     session().getSeats(segment)
             );
             session().replaceSeats(segment, seats);
-            refreshAllViews();
         } catch (AirlineException e) {
             showError(e);
         }
@@ -203,6 +202,7 @@ public class SeatPage extends BasePanel {
         for (SegmentType segment : session().requireItinerary().getSegments()) {
             autoAssign(segment);
         }
+        refreshAllViews();
     }
 
     private void goNext() {
@@ -250,7 +250,10 @@ public class SeatPage extends BasePanel {
             topBar.add(info, BorderLayout.WEST);
 
             JButton autoBtn = UiTheme.secondaryButton("이 구간 자동 배정");
-            autoBtn.addActionListener(e -> autoAssign(segment));
+            autoBtn.addActionListener(e -> {
+                autoAssign(segment);
+                refreshAllViews();
+            });
             topBar.add(autoBtn, BorderLayout.EAST);
             root.add(topBar, BorderLayout.NORTH);
 
