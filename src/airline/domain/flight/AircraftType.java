@@ -15,7 +15,8 @@ import java.util.Set;
  */
 public enum AircraftType {
     A321NEO("에어버스 A321neo", 2, 16, Set.of(10)),
-    B737_8("보잉 737-8", 2, 18, Set.of(11));
+    B737_8("보잉 737-8", 2, 18, Set.of(11)),
+    B787_9("보잉 787-9 (시연용 좌석 배치)", 4, 26, Set.of(15, 24));
 
     public static final char[] ALL_COLUMNS = {'A', 'B', 'C', 'D', 'E', 'F'};
     private static final char[] BUSINESS_COLUMNS = {'A', 'C', 'D', 'F'};

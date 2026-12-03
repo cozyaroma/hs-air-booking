@@ -75,7 +75,8 @@ public class FlightSearchService {
      */
     public SearchResult search(SearchCriteria criteria) throws AirlineException {
         criteria.validate();
-        if (criteria.departureDate().isBefore(clock.today())) {
+        LocalDateTime now = clock.now();
+        if (criteria.departureDate().isBefore(now.toLocalDate())) {
             throw new InvalidRequestException("지난 날짜는 검색할 수 없습니다.");
         }
         if (!isServed(criteria.origin(), criteria.destination())) {
@@ -83,17 +84,16 @@ public class FlightSearchService {
                     + criteria.destination().getCityName() + " 노선은 운항하지 않습니다.");
         }
         List<Flight> outbound = findBookable(criteria.origin(), criteria.destination(),
-                criteria.departureDate(), criteria.cabin(), criteria.getSeatedCount());
+                criteria.departureDate(), criteria.cabin(), criteria.getSeatedCount(), now);
         List<Flight> inbound = criteria.isRoundTrip()
                 ? findBookable(criteria.destination(), criteria.origin(), criteria.returnDate(),
-                        criteria.cabin(), criteria.getSeatedCount())
+                        criteria.cabin(), criteria.getSeatedCount(), now)
                 : List.of();
         return new SearchResult(criteria, outbound, inbound);
     }
 
     private List<Flight> findBookable(Airport origin, Airport destination, LocalDate date,
-                                      CabinClass cabin, int seatsNeeded) {
-        LocalDateTime now = clock.now();
+                                      CabinClass cabin, int seatsNeeded, LocalDateTime now) {
         return flightRepository.findByRouteAndDate(origin, destination, date).stream()
                 .filter(flight -> flight.isBookable(now))
                 .filter(flight -> flight.countAvailableSeats(cabin) >= Math.max(1, seatsNeeded))
@@ -105,13 +105,22 @@ public class FlightSearchService {
 
     /** 항공권 목록에 보여줄 성인 1인 요금 (운임 + 세금) */
     public long getAdultPrice(Flight flight, CabinClass cabin) {
-        return fareCalculator.adultTotal(flight, cabin);
+        return fareCalculator.adultTotal(flight, cabin, clock.now());
+    }
+
+    /** 선택 화면과 목적지 비교에 사용할 승객 전체의 예상 요금. */
+    public long estimateTotal(Flight outbound, Flight inbound, SearchCriteria criteria) {
+        LocalDateTime now = clock.now();
+        long total = fareCalculator.estimateLeg(outbound, criteria, now);
+        if (inbound != null) total += fareCalculator.estimateLeg(inbound, criteria, now);
+        return total;
     }
 
     /** 그날 예약 가능한 항공권 중 성인 1인 최저가. 달력에 가격을 표시할 때 사용 (없으면 빈 값). */
     public OptionalLong findLowestAdultPrice(Airport origin, Airport destination, LocalDate date, CabinClass cabin) {
-        return findBookable(origin, destination, date, cabin, 1).stream()
-                .mapToLong(flight -> getAdultPrice(flight, cabin))
+        LocalDateTime now = clock.now();
+        return findBookable(origin, destination, date, cabin, 1, now).stream()
+                .mapToLong(flight -> fareCalculator.adultTotal(flight, cabin, now))
                 .min();
     }
 

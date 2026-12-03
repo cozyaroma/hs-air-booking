@@ -152,25 +152,34 @@ public class BookingService {
 
     /** 승객 한 명의 한 구간 요금 */
     public PriceBreakdown quote(BookingRequest request, SegmentType segment, Passenger passenger) {
+        return quote(request, segment, passenger, clock.now());
+    }
+
+    private PriceBreakdown quote(BookingRequest request, SegmentType segment, Passenger passenger, LocalDateTime now) {
         Itinerary itinerary = request.getItinerary();
         return fareCalculator.calculate(itinerary.getFlight(segment), itinerary.getCabin(), passenger,
-                request.getSeat(segment, passenger), request.getExtraBaggage(segment, passenger));
+                request.getSeat(segment, passenger), request.getExtraBaggage(segment, passenger), now);
     }
 
     /** 한 구간 전체 승객의 요금 합계 */
     public PriceBreakdown quoteSegment(BookingRequest request, SegmentType segment) {
+        return quoteSegment(request, segment, clock.now());
+    }
+
+    private PriceBreakdown quoteSegment(BookingRequest request, SegmentType segment, LocalDateTime now) {
         PriceBreakdown total = PriceBreakdown.ZERO;
         for (Passenger passenger : request.getPassengers()) {
-            total = total.plus(quote(request, segment, passenger));
+            total = total.plus(quote(request, segment, passenger, now));
         }
         return total;
     }
 
     /** 결제할 총액 (모든 구간, 모든 승객) */
     public PriceBreakdown quoteTotal(BookingRequest request) {
+        LocalDateTime now = clock.now();
         PriceBreakdown total = PriceBreakdown.ZERO;
         for (SegmentType segment : request.getItinerary().getSegments()) {
-            total = total.plus(quoteSegment(request, segment));
+            total = total.plus(quoteSegment(request, segment, now));
         }
         return total;
     }
@@ -214,7 +223,7 @@ public class BookingService {
                 for (Passenger passenger : request.getPassengers()) {
                     tickets.add(new Ticket(codeGenerator.nextTicketNumber(), passenger,
                             request.getSeat(segment, passenger), request.getExtraBaggage(segment, passenger),
-                            quote(request, segment, passenger)));
+                            quote(request, segment, passenger, now)));
                 }
                 segments.add(new BookingSegment(segment, itinerary.getFlight(segment), tickets));
             }

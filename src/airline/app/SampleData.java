@@ -33,6 +33,7 @@ import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -41,8 +42,7 @@ import java.util.Random;
 /**
  * 시연용 샘플 데이터. 노선, 시간표, 운임은 모두 가상의 값이며 시각은 시차 없이 한국 시간으로 통일했다.
  *
- * 노선(출발지 → 도착지): 김포 ↔ 제주, 김포 ↔ 부산, 부산 ↔ 제주, 인천 ↔ 도쿄, 인천 ↔ 방콕
- * 출발지마다 갈 수 있는 도착지가 다르다 (예: 인천 → 도쿄·방콕만, 도쿄 → 인천만).
+ * 김포는 국내선만, 인천은 국내선과 국제선을 제공한다. 기존 부산 ↔ 제주 노선도 유지한다.
  * 노선·방향마다 하루 2~3개 항공권이 있고, 오늘부터 30일치를 만든다.
  * 다른 고객이 이미 예약한 것처럼 좌석의 25~75%를 미리 채운다.
  */
@@ -91,7 +91,45 @@ public final class SampleData {
             schedule("HS752", BKK_ICN, "01:40", AircraftType.B737_8),
             schedule("HS754", BKK_ICN, "12:30", AircraftType.B737_8));
 
+    private static final List<Schedule> EXPANDED_SCHEDULES = expandedSchedules();
+
     private SampleData() {
+    }
+
+    private static List<Schedule> expandedSchedules() {
+        List<Schedule> schedules = new ArrayList<>();
+        AircraftType domestic = AircraftType.A321NEO;
+        AircraftType regional = AircraftType.B737_8;
+        AircraftType longHaul = AircraftType.B787_9;
+
+        addPair(schedules, 2000, Airport.GMP, Airport.KWJ, 55, 59_000, 8_800, domestic);
+        addPair(schedules, 2010, Airport.GMP, Airport.RSU, 60, 65_000, 8_800, domestic);
+        addPair(schedules, 2020, Airport.GMP, Airport.USN, 60, 62_000, 8_800, domestic);
+        addPair(schedules, 2030, Airport.ICN, Airport.CJU, 75, 76_000, 8_800, domestic);
+        addPair(schedules, 2040, Airport.ICN, Airport.KWJ, 60, 61_000, 8_800, domestic);
+        addPair(schedules, 2050, Airport.ICN, Airport.RSU, 65, 67_000, 8_800, domestic);
+        addPair(schedules, 2060, Airport.ICN, Airport.USN, 65, 64_000, 8_800, domestic);
+        addPair(schedules, 2070, Airport.ICN, Airport.PUS, 65, 66_000, 8_800, domestic);
+
+        addPair(schedules, 2100, Airport.ICN, Airport.CDG, 810, 779_000, 125_000, longHaul);
+        addPair(schedules, 2110, Airport.ICN, Airport.JFK, 870, 929_000, 157_000, longHaul);
+        addPair(schedules, 2120, Airport.ICN, Airport.LHR, 840, 819_000, 139_000, longHaul);
+        addPair(schedules, 2130, Airport.ICN, Airport.FCO, 795, 698_000, 113_000, longHaul);
+        addPair(schedules, 2140, Airport.ICN, Airport.TPE, 155, 179_000, 27_000, regional);
+        addPair(schedules, 2150, Airport.ICN, Airport.MNL, 250, 217_000, 35_000, regional);
+        addPair(schedules, 2160, Airport.ICN, Airport.PVG, 125, 169_000, 25_000, regional);
+        return List.copyOf(schedules);
+    }
+
+    /** 새 노선은 양방향에 하루 두 편씩 등록한다. */
+    private static void addPair(List<Schedule> schedules, int firstNumber, Airport origin, Airport destination,
+                                int minutes, long fare, long fuelSurcharge, AircraftType aircraft) {
+        Route outbound = new Route(origin, destination, minutes, fare, fuelSurcharge);
+        Route inbound = new Route(destination, origin, minutes, fare, fuelSurcharge);
+        schedules.add(schedule("HS" + firstNumber, outbound, "08:00", aircraft));
+        schedules.add(schedule("HS" + (firstNumber + 1), outbound, "18:10", aircraft));
+        schedules.add(schedule("HS" + (firstNumber + 2), inbound, "11:00", aircraft));
+        schedules.add(schedule("HS" + (firstNumber + 3), inbound, "20:20", aircraft));
     }
 
     private static Schedule schedule(String number, Route route, String time, AircraftType aircraft) {
@@ -101,9 +139,16 @@ public final class SampleData {
     // ===== 운항 스케줄 =====
 
     public static void loadFlights(FlightRepository repository, LocalDate startDate, int days, Random random) {
+        // 기존 시연 예약과 테스트에서 사용하던 좌석 상태는 같은 난수 순서로 생성한다.
+        loadSchedules(repository, startDate, days, random, SCHEDULES);
+        loadSchedules(repository, startDate, days, random, EXPANDED_SCHEDULES);
+    }
+
+    private static void loadSchedules(FlightRepository repository, LocalDate startDate, int days, Random random,
+                                      List<Schedule> schedules) {
         for (int d = 0; d < days; d++) {
             LocalDate date = startDate.plusDays(d);
-            for (Schedule schedule : SCHEDULES) {
+            for (Schedule schedule : schedules) {
                 Flight flight = createFlight(schedule, date.atTime(schedule.departure()));
                 fillSeatsRandomly(flight, random);
                 repository.save(flight);
